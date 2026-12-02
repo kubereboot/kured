@@ -447,6 +447,8 @@ func drain(client *kubernetes.Clientset, node *v1.Node) error {
 		ErrOut:                          os.Stderr,
 		Out:                             os.Stdout,
 		Timeout:                         drainTimeout,
+		// The zero value retries PDB-refused evictions in a tight loop; 5s matches kubectl drain.
+		EvictErrorRetryDelay: 5 * time.Second,
 	}
 
 	if err := kubectldrain.RunCordonOrUncordon(drainer, node, true); err != nil {
