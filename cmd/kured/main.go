@@ -668,7 +668,7 @@ func rebootAsRequired(nodeID string, rebooter reboot.Rebooter, checker checkers.
 		}
 		log.Infof("Reboot required%s", rebootRequiredBlockCondition)
 
-		holding, _, err := lock.Holding()
+		holding, lockData, err := lock.Holding()
 		if err != nil {
 			log.Errorf("Error testing lock: %v", err)
 		}
@@ -684,6 +684,7 @@ func rebootAsRequired(nodeID string, rebooter reboot.Rebooter, checker checkers.
 				preferNoScheduleTaint.Enable()
 				continue
 			}
+			lockData.Metadata = nodeMeta
 		}
 
 		err = drain(client, node)
@@ -694,10 +695,14 @@ func rebootAsRequired(nodeID string, rebooter reboot.Rebooter, checker checkers.
 				if err != nil {
 					log.Errorf("Error releasing lock: %v", err)
 				}
-				log.Infof("Performing a best-effort uncordon after failed cordon and drain")
-				err := uncordon(client, node)
-				if err != nil {
-					log.Errorf("Failed to uncordon %s: %v", node.GetName(), err)
+				if lockData.Metadata.Unschedulable {
+					log.Infof("Skipping best-effort uncordon: node %s was already cordoned before kured acquired the lock", node.GetName())
+				} else {
+					log.Infof("Performing a best-effort uncordon after failed cordon and drain")
+					err := uncordon(client, node)
+					if err != nil {
+						log.Errorf("Failed to uncordon %s: %v", node.GetName(), err)
+					}
 				}
 				continue
 			}
