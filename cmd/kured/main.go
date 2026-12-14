@@ -564,6 +564,16 @@ func updateNodeLabels(client *kubernetes.Clientset, node *v1.Node, labels []stri
 	}
 }
 
+// drainRetryWait returns how long to wait, at now, before trying to acquire the
+// lock again after a cordon and drain that failed at failedAt. A zero failedAt
+// means that no drain has failed.
+func drainRetryWait(failedAt, now time.Time, period time.Duration) time.Duration {
+	if failedAt.IsZero() {
+		return 0
+	}
+	return max(period-now.Sub(failedAt), 0)
+}
+
 func rebootAsRequired(nodeID string, rebooter reboot.Rebooter, checker checkers.Checker, blockCheckers []blockers.RebootBlocker, window *timewindow.TimeWindow, lock daemonsetlock.Lock, client *kubernetes.Clientset) {
 
 	source := rand.NewSource(time.Now().UnixNano())
@@ -623,6 +633,11 @@ func rebootAsRequired(nodeID string, rebooter reboot.Rebooter, checker checkers.
 		preferNoScheduleTaint.Disable()
 	}
 
+	// drainFailedAt is when the last cordon and drain failed. After a failed
+	// drain, wait at least one period before trying to take the lock again, so
+	// that the other nodes get a chance to acquire it.
+	var drainFailedAt time.Time
+
 	source = rand.NewSource(time.Now().UnixNano())
 	tick = delaytick.New(source, period)
 	for range tick {
@@ -674,6 +689,10 @@ func rebootAsRequired(nodeID string, rebooter reboot.Rebooter, checker checkers.
 		}
 
 		if !holding {
+			if wait := drainRetryWait(drainFailedAt, time.Now(), period); wait > 0 {
+				log.Infof("Last cordon and drain failed less than one period ago, not trying to acquire the lock for another %v", wait.Round(time.Second))
+				continue
+			}
 			acquired, holder, err := lock.Acquire(nodeMeta)
 			if err != nil {
 				log.Errorf("Error acquiring lock: %v", err)
@@ -690,6 +709,7 @@ func rebootAsRequired(nodeID string, rebooter reboot.Rebooter, checker checkers.
 		if err != nil {
 			if !forceReboot {
 				log.Errorf("Unable to cordon or drain %s: %v, will release lock and retry cordon and drain before rebooting when lock is next acquired", node.GetName(), err)
+				drainFailedAt = time.Now()
 				err = lock.Release()
 				if err != nil {
 					log.Errorf("Error releasing lock: %v", err)

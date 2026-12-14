@@ -1,8 +1,12 @@
 package main
 
 import (
+	"math/rand"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/kubereboot/kured/pkg/delaytick"
 )
 
 func TestValidateNotificationURL(t *testing.T) {
@@ -72,5 +76,51 @@ func Test_stripQuotes(t *testing.T) {
 				t.Errorf("stripQuotes() = %v, expected %v", got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestDrainRetryWait(t *testing.T) {
+	period := time.Minute
+	failedAt := time.Date(2026, 12, 5, 17, 44, 44, 0, time.UTC)
+	tests := []struct {
+		name     string
+		failedAt time.Time
+		now      time.Time
+		want     time.Duration
+	}{
+		{"no failed drain", time.Time{}, failedAt, 0},
+		{"right after a failed drain", failedAt, failedAt, period},
+		{"less than one period after a failed drain", failedAt, failedAt.Add(20 * time.Second), 40 * time.Second},
+		{"one period after a failed drain", failedAt, failedAt.Add(period), 0},
+		{"more than one period after a failed drain", failedAt, failedAt.Add(2 * period), 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := drainRetryWait(tt.failedAt, tt.now, period); got != tt.want {
+				t.Errorf("drainRetryWait() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestNoLockRetryRightAfterLongFailedDrain mimics the main loop: when a
+// failed drain lasts longer than one period, delaytick has a tick pending, and
+// the next lock attempt must still wait at least one period.
+func TestNoLockRetryRightAfterLongFailedDrain(t *testing.T) {
+	period := 200 * time.Millisecond
+	tick := delaytick.New(rand.NewSource(1), period)
+	<-tick // initial random delay, then the lock is taken and the drain starts
+
+	time.Sleep(period * 5 / 2) // the drain blocks, then fails
+	failedAt := time.Now()
+
+	for range tick {
+		if drainRetryWait(failedAt, time.Now(), period) > 0 {
+			continue
+		}
+		break
+	}
+	if elapsed := time.Since(failedAt); elapsed < period {
+		t.Errorf("lock retried %v after the failed drain, want at least %v", elapsed, period)
 	}
 }
