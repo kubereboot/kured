@@ -218,7 +218,7 @@ func main() {
 	}
 	log.Infof("Node ID: %s", nodeID)
 
-	notifyURL = validateNotificationURL(notifyURL, slackHookURL)
+	notifyURL = validateNotificationURL(notifyURL, slackHookURL, slackUsername)
 
 	err := validateNodeLabels(preRebootNodeLabels, postRebootNodeLabels)
 	if err != nil {
@@ -309,11 +309,11 @@ func validateNodeLabels(preRebootNodeLabels []string, postRebootNodeLabels []str
 	return nil
 }
 
-func validateNotificationURL(notifyURL string, slackHookURL string) string {
+func validateNotificationURL(notifyURL string, slackHookURL string, slackUsername string) string {
 	switch {
 	case slackHookURL != "" && notifyURL != "":
 		log.Warnf("Cannot use both --notify-url (given: %v) and --slack-hook-url (given: %v) flags. Kured will only use --notify-url flag", slackHookURL, notifyURL)
-		return validateNotificationURL(notifyURL, "")
+		return validateNotificationURL(notifyURL, "", "")
 	case notifyURL != "":
 		return stripQuotes(notifyURL)
 	case slackHookURL != "":
@@ -323,11 +323,16 @@ func validateNotificationURL(notifyURL string, slackHookURL string) string {
 			log.Errorf("slack-hook-url is not properly formatted... no notification will be sent: %v\n", err)
 			return ""
 		}
-		if len(strings.Split(strings.ReplaceAll(parsedURL.Path, "/services/", ""), "/")) != 3 {
+		tokens := strings.Split(strings.ReplaceAll(parsedURL.Path, "/services/", ""), "/")
+		if len(tokens) != 3 {
 			log.Errorf("slack-hook-url is not properly formatted... no notification will be sent: unexpected number of / in URL\n")
 			return ""
 		}
-		return fmt.Sprintf("slack://%s", strings.ReplaceAll(parsedURL.Path, "/services/", ""))
+		slackURL := url.URL{Scheme: "slack", Host: tokens[0], Path: "/" + tokens[1] + "/" + tokens[2]}
+		if slackUsername != "" {
+			slackURL.User = url.User(slackUsername)
+		}
+		return slackURL.String()
 	}
 	return ""
 }
